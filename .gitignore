@@ -1,0 +1,36 @@
+# ---- 构建产物 ----
+build/
+out/
+bin/
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# ---- Gradle ----
+.gradle/
+.gradletest/
+workplace/
+
+# ---- 前端 ----
+node_modules/
+ui/build/
+ui/dist/
+
+# ---- Halo 插件 devtools 生成物 ----
+.res/
+
+# ---- IDE ----
+.idea/
+*.iml
+.vscode/
+*.code-workspace
+
+# ---- 系统 ----
+.DS_Store
+Thumbs.db
+
+# ---- 临时文件 ----
+*.log
+*.tmp
+*.bak
+**/_tmp_*
