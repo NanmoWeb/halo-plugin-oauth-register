@@ -25,6 +25,12 @@ public class OAuthRegisterSettings {
     public static final String CALLBACK_PATH =
         "/apis/oauth-register.api.halo.run/v1alpha1/callback";
 
+    /** 「账号站登录」入口默认路径；登录模式与注册门禁共用同一个回调。 */
+    public static final String DEFAULT_LOGIN_PATH = "/oauth-login";
+
+    /** 登录失败/未注册提示页（独立渲染，不属 /apis）。 */
+    public static final String LOGIN_RESULT_PATH = "/oauth-login-result";
+
     private Boolean enabled = true;
 
     private String authServerUrl = "https://user.nmkangaroo.top";
@@ -49,8 +55,39 @@ public class OAuthRegisterSettings {
 
     private String gateMessage = "已通过 OAuth 身份验证，请完成注册";
 
+    /** 是否开放「账号站登录」入口（按对照表匹配已有博客账号）。 */
+    private Boolean enableLogin = true;
+
+    /** 登录入口路径，默认 /oauth-login。 */
+    private String loginPath = DEFAULT_LOGIN_PATH;
+
+    /** 登录成功后的落地路径，默认 /uc（有用户中心则进个人中心，否则回首页）。 */
+    private String loginSuccessPath = "/uc";
+
     public boolean isEnabledSafely() {
         return Boolean.TRUE.equals(enabled);
+    }
+
+    public boolean isLoginEnabledSafely() {
+        return Boolean.TRUE.equals(enableLogin);
+    }
+
+    /** 登录入口路径，保证以 / 开头。 */
+    public String getLoginPathSafely() {
+        String path = trimToNull(loginPath);
+        if (path == null) {
+            return DEFAULT_LOGIN_PATH;
+        }
+        return path.startsWith("/") ? path : "/" + path;
+    }
+
+    /** 登录后落地路径，只允许站内相对路径，防开放重定向。 */
+    public String getLoginSuccessPathSafely() {
+        String path = trimToNull(loginSuccessPath);
+        if (path == null || !path.startsWith("/") || path.startsWith("//")) {
+            return "/";
+        }
+        return path;
     }
 
     public List<String> getRegistrationPagePatternList() {

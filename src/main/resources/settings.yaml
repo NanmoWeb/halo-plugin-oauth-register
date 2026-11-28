@@ -64,6 +64,29 @@ spec:
           label: 注册提交 API 路径（Ant 风格，逐行一个）
           value: "/signup\n/apis/uc.api.registration.halo.run/v1alpha1/register\n/apis/uc.api.halo.run/v1alpha1/register\n/apis/api.uc.halo.run/v1alpha1/register"
           rows: 4
+        - $formkit: checkbox
+          name: enableLogin
+          id: enableLogin
+          key: enableLogin
+          label: 开放「用 NM Account 登录」
+          value: true
+          help: 开启后访问下方登录入口即跳转账号站；验证通过按「账号站用户名」查对照表，命中则直接登录对应博客账号，未命中提示尚未注册
+        - $formkit: text
+          name: loginPath
+          id: loginPath
+          key: loginPath
+          label: 登录入口路径
+          value: /oauth-login
+          validation: required|length:1,128
+          help: 把这个地址放到主题登录页（例如「用 NM Account 登录」按钮的链接）
+        - $formkit: text
+          name: loginSuccessPath
+          id: loginSuccessPath
+          key: loginSuccessPath
+          label: 登录成功后的落地路径
+          value: /uc
+          validation: length:1,128
+          help: 站内相对路径，默认 /uc（个人中心）；没有用户中心插件时改成 /
         - $formkit: textarea
           name: gateMessage
           id: gateMessage

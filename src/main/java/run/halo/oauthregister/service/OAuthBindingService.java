@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.ListOptions;
+import org.springframework.data.domain.Sort;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.PageRequestImpl;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -45,7 +46,22 @@ public class OAuthBindingService {
             )
             .flatMap(listResult -> listResult.getItems().isEmpty()
                 ? Mono.empty()
-                : Mono.just(listResult.getItems().getFirst()));
+                : Mono.just(listResult.getItems().getFirst()))
+            .switchIfEmpty(Mono.defer(() -> scanAll(binding ->
+                haloUsername.equals(binding.getSpec() == null ? null
+                    : binding.getSpec().getHaloUsername()))));
+    }
+
+    /**
+     * 索引查询的兜底：全量遍历后内存过滤。
+     *
+     * <p>Halo 的 fieldQuery 依赖 Lucene 索引，历史数据被直接写入数据库（或索引损坏/未重建）时
+     * 会查不到；对照表规模很小（一个站点几十到几百条），兜底扫描的成本可以忽略。</p>
+     */
+    private Mono<OAuthBinding> scanAll(java.util.function.Predicate<OAuthBinding> matcher) {
+        return client.listAll(OAuthBinding.class, ListOptions.builder().build(), Sort.unsorted())
+            .filter(binding -> binding.getSpec() != null && matcher.test(binding))
+            .next();
     }
 
     /** 按账号站（OAuth）用户 ID 查询绑定记录，用于唯一性校验。 */
@@ -75,28 +91,34 @@ public class OAuthBindingService {
         if (oauthUsername == null || oauthUsername.isBlank()) {
             return Mono.empty();
         }
+        String target = oauthUsername.trim();
         return client.listBy(
                 OAuthBinding.class,
                 ListOptions.builder()
-                    .fieldQuery(equal("spec.oauthUsername", oauthUsername.trim()))
+                    .fieldQuery(equal("spec.oauthUsername", target))
                     .build(),
                 PageRequestImpl.ofSize(1)
             )
             .flatMap(listResult -> listResult.getItems().isEmpty()
                 ? Mono.empty()
-                : Mono.just(listResult.getItems().getFirst()));
+                : Mono.just(listResult.getItems().getFirst()))
+            .switchIfEmpty(Mono.defer(() -> scanAll(binding ->
+                target.equals(binding.getSpec().getOauthUsername()))));
     }
 
     /**
-     * 按账号站身份查绑定：先按数字 ID，再按用户名兜底。
-     * 任一命中即认为该账号站账户已绑定，用于门禁唯一性校验。
+     * 按账号站身份查绑定。
+     *
+     * <p><b>对照关系以「账号站用户名」为准</b>（用户名才是用户在账号站的登录标识，姓名会重名），
+     * 数字 ID 只作历史数据兜底：早期手动绑定没拿到 userinfo 的 ID，只能按用户名建立，
+     * 因此先按用户名匹配，未命中再按 ID 兜底。</p>
      */
     public Mono<OAuthBinding> findByIdentity(AccountIdentity identity) {
         if (identity == null) {
             return Mono.empty();
         }
-        return findByOauthUserId(identity.userId())
-            .switchIfEmpty(Mono.defer(() -> findByOauthUsername(identity.username())));
+        return findByOauthUsername(identity.username())
+            .switchIfEmpty(Mono.defer(() -> findByOauthUserId(identity.userId())));
     }
 
     /**
@@ -153,7 +175,10 @@ public class OAuthBindingService {
                     ? null : binding.getSpec().getBoundAt();
                 return boundAt == null ? OffsetDateTime.MIN : boundAt;
             }).reversed();
-        return client.list(OAuthBinding.class, null, byBoundAtDesc);
+        // 注意：client.list(clazz, predicate, comparator) 的 predicate 传 null 时 Halo 会返回空流，
+        // 这里用 listAll + 内存排序，避免「控制台看不到任何对照记录」。
+        return client.listAll(OAuthBinding.class, ListOptions.builder().build(), Sort.unsorted())
+            .sort(byBoundAtDesc);
     }
 
     /** 按 metadata.name 删除绑定记录（管理页解绑）。 */
@@ -167,13 +192,13 @@ public class OAuthBindingService {
 
     /**
      * 记录绑定。写入前做唯一性兜底检测：
-     * 同一 OAuth 账户已绑定到其它 Halo 账号时报错，拒绝写入。
+     * 同一账号站用户名已绑定到其它 Halo 账号时报错，拒绝写入。
      */
     public Mono<Void> record(String haloUsername, AccountIdentity identity) {
         if (haloUsername == null || haloUsername.isBlank()) {
             return Mono.empty();
         }
-        return findByOauthUserId(identity.userId())
+        return findByOauthUsername(identity.username())
             .flatMap(existing -> {
                 String existingHalo = existing.getSpec().getHaloUsername();
                 if (existingHalo != null && existingHalo.equals(haloUsername)) {

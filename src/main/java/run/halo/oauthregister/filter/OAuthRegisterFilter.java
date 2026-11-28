@@ -35,6 +35,7 @@ import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.security.AdditionalWebFilter;
 import run.halo.oauthregister.config.OAuthRegisterSettings;
+import run.halo.oauthregister.service.HaloSessionLoginService;
 import run.halo.oauthregister.service.OAuthBindingService;
 import run.halo.oauthregister.service.OAuthClientService;
 import run.halo.oauthregister.service.OAuthTicketService;
@@ -54,6 +55,8 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
     /** 插件设置值所在 ConfigMap（plugin.yaml 的 spec.configMapName）。 */
     private static final String CONFIG_MAP_NAME = "oauth-register-config";
     private static final String CONFIG_GROUP = "general";
+    /** 登录模式的 state 前缀：state = base64url("login|" + 回跳路径) + "." + 时间戳。 */
+    private static final String LOGIN_STATE_PREFIX = "login|";
     private static final ObjectMapper MAPPER = new ObjectMapper()
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
@@ -62,15 +65,18 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
     private final OAuthTicketService ticketService;
     private final OAuthClientService oauthClient;
     private final OAuthBindingService bindingService;
+    private final HaloSessionLoginService sessionLoginService;
 
     public OAuthRegisterFilter(ReactiveExtensionClient client,
         OAuthTicketService ticketService,
         OAuthClientService oauthClient,
-        OAuthBindingService bindingService) {
+        OAuthBindingService bindingService,
+        HaloSessionLoginService sessionLoginService) {
         this.client = client;
         this.ticketService = ticketService;
         this.oauthClient = oauthClient;
         this.bindingService = bindingService;
+        this.sessionLoginService = sessionLoginService;
         log.info("[oauth-register] OAuthRegisterFilter Bean 已创建 (constructor)");
     }
 
@@ -124,6 +130,19 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
                     return renderBlockedPage(exchange);
                 }
 
+                // 登录结果页（未注册 / 登录失败）
+                if (method == HttpMethod.GET && OAuthRegisterSettings.LOGIN_RESULT_PATH.equals(path)) {
+                    return renderLoginResultPage(exchange);
+                }
+
+                // 「账号站登录」入口：OAuth 通过后按对照表匹配已有博客账号并建立会话
+                if (method == HttpMethod.GET
+                    && path.equals(settings.getLoginPathSafely())
+                    && settings.isLoginEnabledSafely()
+                    && settings.isConfigured()) {
+                    return startLogin(exchange, settings);
+                }
+
                 if (!settings.isEnabledSafely() || !settings.isConfigured()) {
                     return chain.filter(exchange);
                 }
@@ -165,6 +184,16 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
             return redirectTo(exchange, redirectTarget(settings, state, false), true);
         }
 
+        if (isLoginState(state)) {
+            return oauthClient.verify(settings, code, resolveRedirectUri(exchange, settings))
+                .flatMap(identity -> handleLoginVerified(exchange, settings, identity))
+                .onErrorResume(ex -> {
+                    log.warn("账号站登录回调处理失败: {}", ex.getMessage());
+                    return renderLoginResultPage(exchange, "登录失败",
+                        "账号站验证未完成或已超时，请重新点击「用 NM Account 登录」。", false);
+                });
+        }
+
         return oauthClient.verify(settings, code, resolveRedirectUri(exchange, settings))
             // 唯一性校验在 OAuth 门禁处完成：一个账号站账户只能注册一个 Halo 账号，
             // 已绑定的账户不再颁发票据，直接拒绝并提示。
@@ -190,6 +219,52 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
                 log.warn("OAuth 回调处理失败: {}", ex.getMessage());
                 return redirectTo(exchange, redirectTarget(settings, state, false), true);
             });
+    }
+
+    /* ---------- 账号站登录 ---------- */
+
+    /** 登录入口：已登录则直接落地，否则带 login state 去账号站授权。 */
+    private Mono<Void> startLogin(ServerWebExchange exchange, OAuthRegisterSettings settings) {
+        return isBlogAuthenticated()
+            .flatMap(authenticated -> {
+                if (authenticated) {
+                    return redirectTo(exchange, settings.getLoginSuccessPathSafely(), false);
+                }
+                String state = Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString((LOGIN_STATE_PREFIX + settings.getLoginSuccessPathSafely())
+                        .getBytes(StandardCharsets.UTF_8))
+                    + "." + Long.toHexString(System.currentTimeMillis());
+                String redirectUri = resolveRedirectUri(exchange, settings);
+                String authorizeUrl = oauthClient.buildAuthorizeUrl(settings, state, redirectUri);
+                log.info("[oauth-register] 账号站登录：跳转授权（redirect_uri={}）", redirectUri);
+                return redirectTo(exchange, authorizeUrl, false);
+            });
+    }
+
+    private boolean isLoginState(String state) {
+        String decoded = decodeStateNext(state);
+        return decoded != null && decoded.startsWith(LOGIN_STATE_PREFIX);
+    }
+
+    /**
+     * 账号站验证通过后的登录处理：<b>按账号站用户名</b>查对照表，命中即建立 Halo 会话，
+     * 未命中返回「尚未注册」提示页（不自动建号，注册仍需走门禁流程）。
+     */
+    private Mono<Void> handleLoginVerified(ServerWebExchange exchange,
+        OAuthRegisterSettings settings, AccountIdentity identity) {
+        return bindingService.findByOauthUsername(identity.username())
+            .flatMap(binding -> {
+                String haloUsername = binding.getSpec().getHaloUsername();
+                return sessionLoginService.login(exchange, haloUsername)
+                    .flatMap(ok -> ok
+                        ? redirectTo(exchange, settings.getLoginSuccessPathSafely(), false)
+                        : renderLoginResultPage(exchange, "登录失败",
+                            "账号站账号「" + identity.username() + "」绑定的博客账号「"
+                                + haloUsername + "」当前不可用（可能已被禁用），请联系管理员。", false));
+            })
+            .switchIfEmpty(Mono.defer(() -> renderLoginResultPage(exchange, "尚未注册",
+                "账号站账号「" + identity.username()
+                    + "」还没有绑定本站博客账号。请先完成注册，注册后会自动建立对应关系。", true)));
     }
 
     /** 从 state 中解析验证后要回跳的注册页路径（base64url(next).random），防开放重定向。 */
@@ -515,6 +590,89 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
         byte[] bytes = blockedTemplate(message).getBytes(StandardCharsets.UTF_8);
         response.getHeaders().setContentLength(bytes.length);
         return response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)));
+    }
+
+    /** 登录结果页（直接访问时从 query 读取文案）。 */
+    private Mono<Void> renderLoginResultPage(ServerWebExchange exchange) {
+        var params = exchange.getRequest().getQueryParams();
+        String title = params.getFirst("title");
+        String message = params.getFirst("message");
+        boolean showRegister = "1".equals(params.getFirst("register"));
+        return renderLoginResultPage(exchange,
+            title == null || title.isBlank() ? "登录未完成" : title,
+            message == null || message.isBlank() ? "请重新点击「用 NM Account 登录」。" : message,
+            showRegister);
+    }
+
+    /** 登录结果页：独立渲染（不属 /apis，可安全直接写响应体）。 */
+    private Mono<Void> renderLoginResultPage(ServerWebExchange exchange, String title,
+        String message, boolean showRegister) {
+        ServerHttpResponse response = exchange.getResponse();
+        response.setStatusCode(HttpStatus.OK);
+        response.getHeaders().setContentType(MediaType.TEXT_HTML);
+        response.getHeaders().set(HttpHeaders.CACHE_CONTROL, "no-store");
+        byte[] bytes = resultTemplate(title, message, showRegister).getBytes(StandardCharsets.UTF_8);
+        response.getHeaders().setContentLength(bytes.length);
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)));
+    }
+
+    private String resultTemplate(String title, String message, boolean showRegister) {
+        String safeTitle = escapeHtml(title);
+        String safeMessage = escapeHtml(message);
+        String actions = showRegister
+            ? """
+                <a class="primary" href="/signup">去注册</a>
+                <a class="ghost" href="/">返回首页</a>
+                """
+            : """
+                <a class="primary" href="/login">返回登录</a>
+                <a class="ghost" href="/">返回首页</a>
+                """;
+        return """
+            <!DOCTYPE html>
+            <html lang="zh-CN">
+            <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>%s</title>
+            <style>
+              * { box-sizing: border-box; }
+              body { margin:0; min-height:100vh; display:flex; align-items:center;
+                     justify-content:center; padding:24px; background:#f5f6f8;
+                     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",
+                       "Microsoft YaHei",sans-serif; color:#1f2329; }
+              .card { width:min(460px, 100%%); background:#fff; border-radius:16px;
+                      box-shadow:0 10px 40px rgba(15,23,42,.10); padding:34px 32px; text-align:center; }
+              .icon { width:56px; height:56px; margin:0 auto 18px; border-radius:50%%;
+                      background:#eff6ff; color:#1d4ed8; display:flex; align-items:center;
+                      justify-content:center; font-size:26px; font-weight:700; }
+              h1 { font-size:19px; margin:0 0 12px; }
+              p { margin:0; color:#4b5563; font-size:14px; line-height:1.8; }
+              .actions { display:flex; gap:12px; justify-content:center; margin-top:26px; }
+              a { text-decoration:none; padding:10px 20px; border-radius:10px; font-size:14px;
+                  font-weight:600; }
+              .primary { background:#2563eb; color:#fff; }
+              .ghost { border:1px solid #e2e8f0; color:#374151; }
+            </style>
+            </head>
+            <body>
+            <div class="card">
+              <div class="icon">i</div>
+              <h1>%s</h1>
+              <p>%s</p>
+              <div class="actions">%s</div>
+            </div>
+            </body>
+            </html>
+            """.formatted(safeTitle, safeTitle, safeMessage, actions);
+    }
+
+    private String escapeHtml(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace("\"", "&quot;");
     }
 
     private String blockedTemplate(String message) {

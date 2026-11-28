@@ -38,11 +38,15 @@ public class OAuthBinding extends AbstractExtension {
         @Schema(description = "OAuth 账户（NM Account）用户 ID")
         private Long oauthUserId;
 
-        @Schema(description = "OAuth 账户（NM Account）用户名",
+        /**
+         * 对照关系的主键：账号站（NM Account）的登录用户名。
+         * 唯一性、登录匹配都以它为准；姓名会重名，不作为匹配依据。
+         */
+        @Schema(description = "OAuth 账户（NM Account）用户名（对照关系主键）",
             requiredMode = Schema.RequiredMode.REQUIRED, maxLength = 64)
         private String oauthUsername;
 
-        @Schema(description = "OAuth 账户真实姓名", maxLength = 32)
+        @Schema(description = "OAuth 账户真实姓名（仅展示，不参与匹配）", maxLength = 32)
         private String realName;
 
         @Schema(description = "绑定时间")
