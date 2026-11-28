@@ -25,7 +25,7 @@ import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
-import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.security.core.context.SecurityContext;
 import org.springframework.stereotype.Component;
 import org.springframework.util.AntPathMatcher;
 import org.springframework.web.server.ServerWebExchange;
@@ -39,6 +39,7 @@ import run.halo.oauthregister.service.HaloSessionLoginService;
 import run.halo.oauthregister.service.OAuthBindingService;
 import run.halo.oauthregister.service.OAuthClientService;
 import run.halo.oauthregister.service.OAuthTicketService;
+import run.halo.oauthregister.service.PendingBindService;
 import run.halo.oauthregister.service.OAuthTicketService.AccountIdentity;
 
 /**
@@ -57,6 +58,10 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
     private static final String CONFIG_GROUP = "general";
     /** 登录模式的 state 前缀：state = base64url("login|" + 回跳路径) + "." + 时间戳。 */
     private static final String LOGIN_STATE_PREFIX = "login|";
+    /** 绑定模式的 state 前缀：state = base64url("bind|" + 一次性 token) + "." + 时间戳。 */
+    private static final String BIND_STATE_PREFIX = "bind|";
+    /** Halo（Spring Security）把认证对象存在 WebSession 的这个属性里。 */
+    private static final String SPRING_SECURITY_CONTEXT_ATTR = "SPRING_SECURITY_CONTEXT";
     private static final ObjectMapper MAPPER = new ObjectMapper()
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
@@ -66,17 +71,20 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
     private final OAuthClientService oauthClient;
     private final OAuthBindingService bindingService;
     private final HaloSessionLoginService sessionLoginService;
+    private final PendingBindService pendingBindService;
 
     public OAuthRegisterFilter(ReactiveExtensionClient client,
         OAuthTicketService ticketService,
         OAuthClientService oauthClient,
         OAuthBindingService bindingService,
-        HaloSessionLoginService sessionLoginService) {
+        HaloSessionLoginService sessionLoginService,
+        PendingBindService pendingBindService) {
         this.client = client;
         this.ticketService = ticketService;
         this.oauthClient = oauthClient;
         this.bindingService = bindingService;
         this.sessionLoginService = sessionLoginService;
+        this.pendingBindService = pendingBindService;
         log.info("[oauth-register] OAuthRegisterFilter Bean 已创建 (constructor)");
     }
 
@@ -184,6 +192,18 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
             return redirectTo(exchange, redirectTarget(settings, state, false), true);
         }
 
+        if (isBindState(state)) {
+            return oauthClient.verify(settings, code, resolveRedirectUri(exchange, settings))
+                .flatMap(identity -> handleBindVerified(exchange, identity, state))
+                .onErrorResume(ex -> {
+                    log.warn("账号站绑定回调处理失败: {}", ex.getMessage());
+                    return redirectTo(exchange,
+                        UcBindingFilter.RESULT_PATH + "?error=" + URLEncoder.encode(
+                            "绑定未完成：账号站验证失败或已超时，请重试", StandardCharsets.UTF_8),
+                        false);
+                });
+        }
+
         if (isLoginState(state)) {
             return oauthClient.verify(settings, code, resolveRedirectUri(exchange, settings))
                 .flatMap(identity -> handleLoginVerified(exchange, settings, identity))
@@ -225,7 +245,7 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
 
     /** 登录入口：已登录则直接落地，否则带 login state 去账号站授权。 */
     private Mono<Void> startLogin(ServerWebExchange exchange, OAuthRegisterSettings settings) {
-        return isBlogAuthenticated()
+        return isBlogAuthenticated(exchange)
             .flatMap(authenticated -> {
                 if (authenticated) {
                     return redirectTo(exchange, settings.getLoginSuccessPathSafely(), false);
@@ -239,6 +259,63 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
                 log.info("[oauth-register] 账号站登录：跳转授权（redirect_uri={}）", redirectUri);
                 return redirectTo(exchange, authorizeUrl, false);
             });
+    }
+
+    private boolean isBindState(String state) {
+        String decoded = decodeStateNext(state);
+        return decoded != null && decoded.startsWith(BIND_STATE_PREFIX);
+    }
+
+    /**
+     * 用户中心「绑定账号站」的回调。
+     *
+     * <p>关键校验：一次性 token 只能换出「发起绑定时登录的那个 Halo 用户」，
+     * 且必须与<b>当前会话用户</b>一致——否则视为越权（例如把绑定请求的链接发给别人点）。</p>
+     */
+    private Mono<Void> handleBindVerified(ServerWebExchange exchange, AccountIdentity identity,
+        String state) {
+        String decoded = decodeStateNext(state);
+        String token = decoded == null ? null : decoded.substring(BIND_STATE_PREFIX.length());
+        String bindTarget = pendingBindService.consume(token);
+        if (bindTarget == null) {
+            return redirectTo(exchange, UcBindingFilter.RESULT_PATH + "?error="
+                + URLEncoder.encode("绑定请求已过期，请重新发起绑定", StandardCharsets.UTF_8), false);
+        }
+        return isBlogAuthenticated(exchange).flatMap(authenticated -> {
+            if (!authenticated) {
+                return redirectTo(exchange, "/login?authentication_required", false);
+            }
+            return currentUsername(exchange).flatMap(current -> {
+                if (!bindTarget.equals(current)) {
+                    log.warn("[oauth-register] 绑定越权拦截：会话用户 {}，绑定目标 {}", current,
+                        bindTarget);
+                    return redirectTo(exchange, UcBindingFilter.RESULT_PATH + "?error="
+                        + URLEncoder.encode("登录状态已变化，请重新发起绑定", StandardCharsets.UTF_8),
+                        false);
+                }
+                return bindingService.bind(bindTarget, identity)
+                    .flatMap(binding -> redirectTo(exchange,
+                        UcBindingFilter.PAGE_PATH + "?msg="
+                            + URLEncoder.encode("绑定成功", StandardCharsets.UTF_8), false))
+                    .onErrorResume(ex -> redirectTo(exchange, UcBindingFilter.RESULT_PATH
+                        + "?error=" + URLEncoder.encode(ex.getMessage() == null
+                            ? "绑定失败，请稍后重试" : ex.getMessage(), StandardCharsets.UTF_8),
+                        false));
+            });
+        });
+    }
+
+    /** 当前会话用户名（匿名返回空串）。 */
+    private Mono<String> currentUsername(ServerWebExchange exchange) {
+        return exchange.getSession()
+            .flatMap(session -> session.getAttribute(SPRING_SECURITY_CONTEXT_ATTR))
+            .mapNotNull(attr -> attr instanceof SecurityContext context ? context.getAuthentication() : null)
+            .filter(auth -> auth != null
+                && auth.isAuthenticated()
+                && !(auth instanceof AnonymousAuthenticationToken))
+            .map(auth -> auth.getName() == null ? "" : auth.getName())
+            .defaultIfEmpty("")
+            .onErrorReturn("");
     }
 
     private boolean isLoginState(String state) {
@@ -366,7 +443,7 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
         AccountIdentity identity) {
         // 浏览器已登录博客账号时提交注册，Halo 会直接返回 403 Access Denied；
         // 这里提前拦截并回到注册页给出可读提示，而不是把裸 403 抛给用户。
-        return isBlogAuthenticated()
+        return isBlogAuthenticated(exchange)
             .flatMap(authenticated -> authenticated
                 ? rejectBecauseSignedIn(exchange, settings)
                 : doRegistrationSubmit(exchange, chain, settings, ticket, identity));
@@ -382,9 +459,16 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
         return respondRedirect(exchange, location);
     }
 
-    private Mono<Boolean> isBlogAuthenticated() {
-        return ReactiveSecurityContextHolder.getContext()
-            .map(ctx -> ctx.getAuthentication())
+    /**
+     * 当前浏览器是否已登录博客账号。
+     *
+     * <p>插件的 AdditionalWebFilter 跑在安全链之外，ReactiveSecurityContextHolder 是空的，
+     * 所以直接读 WebSession 里的 SPRING_SECURITY_CONTEXT（Halo 登录后写的就是这里）。</p>
+     */
+    private Mono<Boolean> isBlogAuthenticated(ServerWebExchange exchange) {
+        return exchange.getSession()
+            .flatMap(session -> session.getAttribute(SPRING_SECURITY_CONTEXT_ATTR))
+            .mapNotNull(attr -> attr instanceof SecurityContext context ? context.getAuthentication() : null)
             .filter(auth -> auth != null
                 && auth.isAuthenticated()
                 && !(auth instanceof AnonymousAuthenticationToken))

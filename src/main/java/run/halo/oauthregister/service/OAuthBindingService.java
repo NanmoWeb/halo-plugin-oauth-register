@@ -30,7 +30,9 @@ import run.halo.oauthregister.service.OAuthTicketService.AccountIdentity;
 @RequiredArgsConstructor
 public class OAuthBindingService {
 
+
     private final ReactiveExtensionClient client;
+    private final UserConnectionService userConnectionService;
 
     /** 按 Halo 用户名查询绑定记录。 */
     public Mono<OAuthBinding> findByHaloUsername(String haloUsername) {
@@ -167,6 +169,60 @@ public class OAuthBindingService {
                 "已手动绑定: halo={} ↔ oauth={}", halo, oauth));
     }
 
+    /**
+     * 「用户中心 → 账号站绑定」：把 OAuth 身份绑定到指定 Halo 账号。
+     *
+     * <p>双重唯一性：一个 Halo 账号只能绑一个账号站账号；一个账号站账号也只能绑一个 Halo 账号。
+     * 任一冲突都返回错误（由调用方转成用户可读提示），不做静默覆盖。</p>
+     *
+     * @param haloUsername 必须是<b>当前会话</b>的用户名（由服务端从会话取得，不接受前端传值）
+     */
+    public Mono<OAuthBinding> bind(String haloUsername, AccountIdentity identity) {
+        String halo = haloUsername == null ? null : haloUsername.trim();
+        if (halo == null || halo.isBlank() || identity == null
+            || identity.username() == null || identity.username().isBlank()) {
+            return Mono.error(new IllegalArgumentException("绑定信息不完整"));
+        }
+        return findByHaloUsername(halo)
+            .flatMap(existing -> Mono.<OAuthBinding>error(new IllegalStateException(
+                "当前博客账号已绑定账号站账号「" + existing.getSpec().getOauthUsername()
+                    + "」，如需更换请先联系管理员解除绑定")))
+            .switchIfEmpty(Mono.defer(() -> findByOauthUsername(identity.username())
+                .flatMap(other -> Mono.<OAuthBinding>error(new IllegalStateException(
+                    "账号站账号「" + identity.username() + "」已绑定博客账号「"
+                        + other.getSpec().getHaloUsername() + "」，不能重复绑定")))
+                .switchIfEmpty(Mono.defer(() -> {
+                    OAuthBinding binding = new OAuthBinding();
+                    binding.setMetadata(new Metadata());
+                    binding.getMetadata().setName(generateName(halo));
+                    binding.setSpec(buildSpec(halo, identity));
+                    return client.create(binding);
+                }))))
+            .flatMap(binding -> Mono.defer(() ->
+                userConnectionService.upsert(halo, identity.username()).thenReturn(binding)))
+            .doOnSuccess(binding -> {
+                if (binding != null) {
+                    log.info("用户中心绑定成功: halo={} ↔ oauth={}", halo, identity.username());
+                }
+            });
+    }
+
+    /**
+     * 解除某个 Halo 账号的绑定（用户中心「解绑」按钮）。
+     *
+     * @param haloUsername 必须是当前会话用户，由调用方从会话取得
+     */
+    public Mono<Void> unbind(String haloUsername) {
+        if (haloUsername == null || haloUsername.isBlank()) {
+            return Mono.error(new IllegalArgumentException("未登录"));
+        }
+        return findByHaloUsername(haloUsername)
+            .flatMap(client::delete)
+            .switchIfEmpty(Mono.empty())
+            .then(Mono.defer(() -> userConnectionService.remove(haloUsername)))
+            .doOnSuccess(ignored -> log.info("已解除账号站绑定: halo={}", haloUsername));
+    }
+
     /** 全部绑定记录，按绑定时间倒序（管理页面使用）。 */
     public Flux<OAuthBinding> listAll() {
         Comparator<OAuthBinding> byBoundAtDesc = Comparator.comparing(
@@ -210,6 +266,8 @@ public class OAuthBindingService {
                         + existingHalo + "，一个账户只能注册一个博客账号"));
             })
             .switchIfEmpty(Mono.defer(() -> create(haloUsername, identity)))
+            .flatMap(binding -> Mono.defer(() ->
+                userConnectionService.upsert(haloUsername, identity.username()).thenReturn(binding)))
             .then()
             .doOnSuccess(ignored -> log.info(
                 "已记录 OAuth 注册对照表: halo={} ↔ oauth={}({})", haloUsername,
