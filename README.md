@@ -17,6 +17,7 @@
 | 注册门禁 | 访问注册页（默认 `/signup`）且无有效票据时，强制 302 到账号站授权 |
 | 回调换票 | 回调处校验唯一性 → 用 `code` 换令牌 → 取用户信息 → 签发 10 分钟票据 Cookie |
 | 唯一性校验 | 已绑定过的账号站账户**在回调处**即被拦截并跳转提示页，不进入表单 |
+| 用户中心绑定 | `/uc/profile` 新增「账号站绑定」页签（前端扩展点 `uc:user:profile:tabs:create`）：未绑定显示「立即绑定」，已绑定显示账号与时间并提供「解除绑定」 |
 | 账号站登录 | 访问 `/oauth-login` → 账号站授权 → 按**账号站用户名**查对照表，命中即建立 Halo 会话直接登录；未命中提示「尚未注册」 |
 | 账号对照表 | 记录 Halo 用户名、账号站用户名（主键）、账号站用户 ID、真实姓名（仅展示）、绑定时间 |
 | 控制台管理页 | 「工具 → OAuth 注册对照表」：查看绑定关系、手动绑定历史账号 |
@@ -62,6 +63,22 @@
    本插件改用 `Optional` 显式区分命中/未命中。
 
 ---
+
+## 用户中心绑定接口
+
+| 路径 | 说明 |
+|---|---|
+| `GET /apis/oauth-register.api.halo.run/v1alpha1/binding/me` | 当前登录用户的绑定状态（服务端会话判定，未登录 401/302） |
+| `GET /oauth-bind` | 发起绑定：301/302 跳转账号站授权，state 里只放**一次性 token** |
+| `GET /oauth-unbind` | 解除**当前用户**的绑定（同时删 OAuthBinding 与 UserConnection） |
+
+鉴权要点：接口不接受任何 userId/username 参数；OAuth 回调用一次性 token 反查「发起绑定时登录的那个用户」，
+再与当前会话比对，不一致直接拒绝；已绑定时页面不渲染绑定入口，接口层也会拒绝重复绑定。
+
+> 实现提醒：这些接口写成 RouterFunction 端点而不是 AdditionalWebFilter —— 插件的 WebFilter
+> 跑在 Halo 安全链之外，`ReactiveSecurityContextHolder` 是空的；端点内才能拿到当前用户
+> （与官方 auth-passkey 插件一致）。另外必须排除 `AnonymousAuthenticationToken`，
+> 否则匿名请求会被当成 `anonymousUser`。
 
 ## 安装
 

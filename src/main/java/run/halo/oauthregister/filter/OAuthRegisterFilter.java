@@ -197,10 +197,8 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
                 .flatMap(identity -> handleBindVerified(exchange, identity, state))
                 .onErrorResume(ex -> {
                     log.warn("账号站绑定回调处理失败: {}", ex.getMessage());
-                    return redirectTo(exchange,
-                        UcBindingFilter.RESULT_PATH + "?error=" + URLEncoder.encode(
-                            "绑定未完成：账号站验证失败或已超时，请重试", StandardCharsets.UTF_8),
-                        false);
+                    return redirectTo(exchange, "/uc/profile?bind=error&msg=" + URLEncoder.encode(
+                        "绑定未完成：账号站验证失败或已超时，请重试", StandardCharsets.UTF_8), false);
                 });
         }
 
@@ -278,7 +276,7 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
         String token = decoded == null ? null : decoded.substring(BIND_STATE_PREFIX.length());
         String bindTarget = pendingBindService.consume(token);
         if (bindTarget == null) {
-            return redirectTo(exchange, UcBindingFilter.RESULT_PATH + "?error="
+            return redirectTo(exchange, "/uc/profile?bind=error&msg="
                 + URLEncoder.encode("绑定请求已过期，请重新发起绑定", StandardCharsets.UTF_8), false);
         }
         return isBlogAuthenticated(exchange).flatMap(authenticated -> {
@@ -289,16 +287,14 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
                 if (!bindTarget.equals(current)) {
                     log.warn("[oauth-register] 绑定越权拦截：会话用户 {}，绑定目标 {}", current,
                         bindTarget);
-                    return redirectTo(exchange, UcBindingFilter.RESULT_PATH + "?error="
+                    return redirectTo(exchange, "/uc/profile?bind=error&msg="
                         + URLEncoder.encode("登录状态已变化，请重新发起绑定", StandardCharsets.UTF_8),
                         false);
                 }
                 return bindingService.bind(bindTarget, identity)
-                    .flatMap(binding -> redirectTo(exchange,
-                        UcBindingFilter.PAGE_PATH + "?msg="
-                            + URLEncoder.encode("绑定成功", StandardCharsets.UTF_8), false))
-                    .onErrorResume(ex -> redirectTo(exchange, UcBindingFilter.RESULT_PATH
-                        + "?error=" + URLEncoder.encode(ex.getMessage() == null
+                    .flatMap(binding -> redirectTo(exchange, "/uc/profile?bind=success", false))
+                    .onErrorResume(ex -> redirectTo(exchange, "/uc/profile?bind=error&msg="
+                        + URLEncoder.encode(ex.getMessage() == null
                             ? "绑定失败，请稍后重试" : ex.getMessage(), StandardCharsets.UTF_8),
                         false));
             });

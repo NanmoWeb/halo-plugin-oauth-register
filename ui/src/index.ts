@@ -1,7 +1,9 @@
-import { definePlugin } from "@halo-dev/console-shared";
+import { definePlugin } from "@halo-dev/ui-shared";
+import type { UserProfileTab } from "@halo-dev/ui-shared";
 import { markRaw } from "vue";
 import MenuIcon from "./components/MenuIcon";
 import BindingsView from "./views/BindingsView.vue";
+import OAuthBindingTab from "./views/OAuthBindingTab.vue";
 import "./style.css";
 
 export default definePlugin({
@@ -27,5 +29,15 @@ export default definePlugin({
     },
   ],
   ucRoutes: [],
-  extensionPoints: {},
+  extensionPoints: {
+    // 在用户中心「个人资料」页新增「账号站绑定」页签（与官方 auth-passkey 插件的做法一致）
+    "uc:user:profile:tabs:create": (): UserProfileTab[] => [
+      {
+        id: "oauth-register:binding",
+        label: "账号站绑定",
+        component: markRaw(OAuthBindingTab),
+        priority: 30,
+      },
+    ],
+  },
 });
