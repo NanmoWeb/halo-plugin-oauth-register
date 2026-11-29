@@ -43,6 +43,8 @@ import run.halo.oauthregister.service.PendingBindService;
 public class BindingEndpoint {
 
     private static final String BASE = "/apis/oauth-register.api.halo.run/v1alpha1/binding";
+    /** 跳回用户中心时要落在「账号站绑定」页签上（Halo UC 用 ?tab=<插件id> 切页签）。 */
+    private static final String TAB_BINDINGS = "/uc/profile?tab=oauth-register%3Abinding";
     private static final ObjectMapper MAPPER = new ObjectMapper()
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
@@ -103,7 +105,7 @@ public class BindingEndpoint {
 
     private Mono<ServerResponse> startBind(ServerRequest request) {
         return currentUsername().flatMap(user -> bindingService.findByHaloUsername(user)
-            .flatMap(bound -> redirect("/uc/profile?bind=bound&oauth="
+            .flatMap(bound -> redirect(TAB_BINDINGS + "&bind=bound&oauth="
                 + encode(bound.getSpec().getOauthUsername())))
             .switchIfEmpty(Mono.defer(() -> {
                 String token = pendingBindService.create(user);
@@ -112,7 +114,7 @@ public class BindingEndpoint {
                     + "." + Long.toHexString(System.currentTimeMillis());
                 return loadSettings().flatMap(settings -> {
                     if (!settings.isConfigured()) {
-                        return redirect("/uc/profile?bind=error&msg="
+                        return redirect(TAB_BINDINGS + "&bind=error&msg="
                             + encode("插件尚未配置账号站 OAuth 参数"));
                     }
                     String redirectUri = oauthClient.resolveSiteRoot(request.exchange())
@@ -135,7 +137,7 @@ public class BindingEndpoint {
         String token = request.queryParam("token").orElse(null);
         PendingBindService.Pending pending = pendingBindService.claim(token);
         if (pending == null) {
-            return redirect("/uc/profile?bind=error&msg="
+            return redirect(TAB_BINDINGS + "&bind=error&msg="
                 + encode("绑定请求已过期，请重新发起绑定"));
         }
         return currentUsername()
@@ -143,12 +145,12 @@ public class BindingEndpoint {
                 if (!pending.haloUsername().equals(user)) {
                     log.warn("[oauth-register] 绑定越权拦截：会话用户 {}，绑定目标 {}", user,
                         pending.haloUsername());
-                    return redirect("/uc/profile?bind=error&msg="
+                    return redirect(TAB_BINDINGS + "&bind=error&msg="
                         + encode("登录状态已变化，请重新发起绑定"));
                 }
                 return bindingService.bind(user, pending.identity())
-                    .flatMap(binding -> redirect("/uc/profile?bind=success"))
-                    .onErrorResume(ex -> redirect("/uc/profile?bind=error&msg="
+                    .flatMap(binding -> redirect(TAB_BINDINGS + "&bind=success"))
+                    .onErrorResume(ex -> redirect(TAB_BINDINGS + "&bind=error&msg="
                         + encode(ex.getMessage() == null ? "绑定失败，请稍后重试" : ex.getMessage())));
             })
             .switchIfEmpty(redirect("/login?authentication_required"));
@@ -159,10 +161,10 @@ public class BindingEndpoint {
     private Mono<ServerResponse> unbind(ServerRequest request) {
         return currentUsername()
             .flatMap(user -> bindingService.unbind(user)
-                .then(redirect("/uc/profile?bind=unbound"))
+                .then(redirect(TAB_BINDINGS + "&bind=unbound"))
                 .onErrorResume(ex -> {
                     log.warn("[oauth-register] 解绑失败: {}", ex.getMessage());
-                    return redirect("/uc/profile?bind=error&msg=" + encode("解绑失败，请稍后重试"));
+                    return redirect(TAB_BINDINGS + "&bind=error&msg=" + encode("解绑失败，请稍后重试"));
                 }))
             .switchIfEmpty(redirect("/login?authentication_required"));
     }

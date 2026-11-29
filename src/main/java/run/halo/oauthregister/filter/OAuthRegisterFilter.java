@@ -60,6 +60,8 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
     private static final String LOGIN_STATE_PREFIX = "login|";
     /** 绑定模式的 state 前缀：state = base64url("bind|" + 一次性 token) + "." + 时间戳。 */
     private static final String BIND_STATE_PREFIX = "bind|";
+    /** 跳回用户中心时落在「账号站绑定」页签。 */
+    private static final String TAB_BINDINGS = "/uc/profile?tab=oauth-register%3Abinding";
     /** Halo（Spring Security）把认证对象存在 WebSession 的这个属性里。 */
     private static final String SPRING_SECURITY_CONTEXT_ATTR = "SPRING_SECURITY_CONTEXT";
     private static final ObjectMapper MAPPER = new ObjectMapper()
@@ -197,7 +199,7 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
                 .flatMap(identity -> handleBindVerified(exchange, identity, state))
                 .onErrorResume(ex -> {
                     log.warn("账号站绑定回调处理失败: {}", ex.getMessage());
-                    return redirectTo(exchange, "/uc/profile?bind=error&msg=" + URLEncoder.encode(
+                    return redirectTo(exchange, TAB_BINDINGS + "&bind=error&msg=" + URLEncoder.encode(
                         "绑定未完成：账号站验证失败或已超时，请重试", StandardCharsets.UTF_8), false);
                 });
         }
@@ -277,7 +279,7 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
         String decoded = decodeStateNext(state);
         String token = decoded == null ? null : decoded.substring(BIND_STATE_PREFIX.length());
         if (!pendingBindService.attachIdentity(token, identity)) {
-            return redirectTo(exchange, "/uc/profile?bind=error&msg="
+            return redirectTo(exchange, TAB_BINDINGS + "&bind=error&msg="
                 + URLEncoder.encode("绑定请求已过期，请重新发起绑定", StandardCharsets.UTF_8), false);
         }
         log.info("[oauth-register] 账号站身份校验通过: {}，转交端点完成绑定", identity.username());

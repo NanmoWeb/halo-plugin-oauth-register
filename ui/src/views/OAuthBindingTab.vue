@@ -22,6 +22,7 @@ async function loadStatus() {
     const response = await fetch(STATUS_API, {
       headers: { Accept: "application/json" },
       credentials: "same-origin",
+      cache: "no-store",
     });
     if (response.status === 401) {
       status.value = { bound: false, error: "未登录" };
@@ -48,12 +49,19 @@ function unbind() {
   window.location.href = "/oauth-unbind";
 }
 
-onMounted(() => {
-  loadStatus();
-
+onMounted(async () => {
   // 绑定/解绑回调会带这些参数回到用户中心
   const params = new URLSearchParams(window.location.search);
   const result = params.get("bind");
+
+  await loadStatus();
+
+  // 刚绑定的记录可能还没进索引/缓存未失效，这里补拉一次，避免「提示绑定成功但状态还是未绑定」
+  if (result === "success" && !status.value.bound) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await loadStatus();
+  }
+
   if (result === "success") {
     Toast.success("绑定成功");
   } else if (result === "unbound") {

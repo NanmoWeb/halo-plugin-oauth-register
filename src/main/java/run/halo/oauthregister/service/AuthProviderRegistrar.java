@@ -51,12 +51,28 @@ public class AuthProviderRegistrar {
             .doOnError(e -> log.warn("[oauth-register] 登记身份提供方失败: {}", e.getMessage()));
     }
 
-    /** 插件停用/卸载时清理登记，避免用户中心里残留一个点了没反应的提供方。 */
+    /**
+     * 插件停用/卸载时清理登记，避免用户中心里残留一个点了没反应的提供方。
+     *
+     * <p>注意：停插件时 AuthProvider 的 Scheme 可能已经被回收，直接调用会同步抛
+     * {@code SchemeNotFoundException} 并让 pf4j 报 "Cannot stop plugin"；
+     * 因此这里既 catch 同步异常，也把 fetch 挪到 defer 里（订阅时才执行）。</p>
+     */
     public Mono<Void> unregister() {
-        return client.fetch(AuthProvider.class, PROVIDER_NAME)
-            .flatMap(client::delete)
-            .onErrorResume(e -> Mono.empty())
-            .then();
+        return Mono.defer(() -> {
+                try {
+                    return client.fetch(AuthProvider.class, PROVIDER_NAME)
+                        .flatMap(client::delete)
+                        .then();
+                } catch (Exception e) {
+                    log.debug("[oauth-register] 跳过身份提供方清理: {}", e.getMessage());
+                    return Mono.empty();
+                }
+            })
+            .onErrorResume(e -> {
+                log.debug("[oauth-register] 清理身份提供方失败（可忽略）: {}", e.getMessage());
+                return Mono.empty();
+            });
     }
 
     private AuthProvider newProvider() {

@@ -39,19 +39,12 @@ public class OAuthBindingService {
         if (haloUsername == null || haloUsername.isBlank()) {
             return Mono.empty();
         }
-        return client.listBy(
-                OAuthBinding.class,
-                ListOptions.builder()
-                    .fieldQuery(equal("spec.haloUsername", haloUsername))
-                    .build(),
-                PageRequestImpl.ofSize(1)
-            )
-            .flatMap(listResult -> listResult.getItems().isEmpty()
-                ? Mono.empty()
-                : Mono.just(listResult.getItems().getFirst()))
-            .switchIfEmpty(Mono.defer(() -> scanAll(binding ->
+        // 不依赖索引：绑定记录是按用户零散分布的少量数据（一个用户最多一条），
+        // 直接用 listAll + 过滤最稳——字段索引在插件升级/索引未建立时会查不到甚至报错，
+        // 那正是「绑定成功了但页面显示未绑定」的根因。
+        return scanAll(binding ->
                 haloUsername.equals(binding.getSpec() == null ? null
-                    : binding.getSpec().getHaloUsername()))));
+                    : binding.getSpec().getHaloUsername()));
     }
 
     /**
@@ -94,18 +87,9 @@ public class OAuthBindingService {
             return Mono.empty();
         }
         String target = oauthUsername.trim();
-        return client.listBy(
-                OAuthBinding.class,
-                ListOptions.builder()
-                    .fieldQuery(equal("spec.oauthUsername", target))
-                    .build(),
-                PageRequestImpl.ofSize(1)
-            )
-            .flatMap(listResult -> listResult.getItems().isEmpty()
-                ? Mono.empty()
-                : Mono.just(listResult.getItems().getFirst()))
-            .switchIfEmpty(Mono.defer(() -> scanAll(binding ->
-                target.equals(binding.getSpec().getOauthUsername()))));
+        // 同样不依赖索引，理由见 findByHaloUsername
+        return scanAll(binding ->
+                target.equals(binding.getSpec().getOauthUsername()));
     }
 
     /**
