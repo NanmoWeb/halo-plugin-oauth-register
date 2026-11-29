@@ -298,19 +298,35 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
      */
     private Mono<Void> handleLoginVerified(ServerWebExchange exchange,
         OAuthRegisterSettings settings, AccountIdentity identity) {
-        return bindingService.findByOauthUsername(identity.username())
+        log.info("[oauth-register] 账号站登录：identity(username={}, userId={})，开始匹配本站绑定",
+            identity.username(), identity.userId());
+        // 用户名优先，数字 ID 兜底：某些登录方式 userinfo 里可能没有 username
+        // 注意：这里的 flatMap 分支返回的是 Mono<Void>（空流），如果用 .switchIfEmpty 兜底，
+        // 那么在「确实命中绑定」的情况下也会被当成空流，从而再走一遍「尚未注册」分支
+        // （表现为：明明绑定成功，登录却提示未绑定）。所以用 thenReturn(true) 标记「已处理」，
+        // 只有真的没查到绑定（上游为空）时才走提示页。
+        return bindingService.findByIdentity(identity)
             .flatMap(binding -> {
                 String haloUsername = binding.getSpec().getHaloUsername();
+                log.info("[oauth-register] 账号站登录：命中绑定 {} → {}",
+                    identity.username(), haloUsername);
                 return sessionLoginService.login(exchange, haloUsername)
                     .flatMap(ok -> ok
                         ? redirectTo(exchange, settings.getLoginSuccessPathSafely(), false)
                         : renderLoginResultPage(exchange, "登录失败",
                             "账号站账号「" + identity.username() + "」绑定的博客账号「"
-                                + haloUsername + "」当前不可用（可能已被禁用），请联系管理员。", false));
+                                + haloUsername + "」当前不可用（可能已被禁用），请联系管理员。", false))
+                    .thenReturn(true);
             })
-            .switchIfEmpty(Mono.defer(() -> renderLoginResultPage(exchange, "尚未注册",
-                "账号站账号「" + identity.username()
-                    + "」还没有绑定本站博客账号。请先完成注册，注册后会自动建立对应关系。", true)));
+            .switchIfEmpty(Mono.defer(() -> {
+                log.warn("[oauth-register] 账号站登录：未找到绑定 identity(username={}, userId={})",
+                    identity.username(), identity.userId());
+                return renderLoginResultPage(exchange, "尚未注册",
+                    "账号站账号「" + identity.username()
+                        + "」还没有绑定本站博客账号。请先完成注册，注册后会自动建立对应关系。", true)
+                    .thenReturn(false);
+            }))
+            .then();
     }
 
     /** 从 state 中解析验证后要回跳的注册页路径（base64url(next).random），防开放重定向。 */

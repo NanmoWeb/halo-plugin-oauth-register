@@ -64,16 +64,9 @@ public class OAuthBindingService {
         if (oauthUserId == null) {
             return Mono.empty();
         }
-        return client.listBy(
-                OAuthBinding.class,
-                ListOptions.builder()
-                    .fieldQuery(equal("spec.oauthUserId", String.valueOf(oauthUserId)))
-                    .build(),
-                PageRequestImpl.ofSize(1)
-            )
-            .flatMap(listResult -> listResult.getItems().isEmpty()
-                ? Mono.empty()
-                : Mono.just(listResult.getItems().getFirst()));
+        // 同样不依赖索引
+        return scanAll(binding -> binding.getSpec() != null
+            && String.valueOf(oauthUserId).equals(String.valueOf(binding.getSpec().getOauthUserId())));
     }
 
     /**

@@ -1,5 +1,6 @@
 package run.halo.oauthregister.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
@@ -9,6 +10,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextImpl;
+import org.springframework.security.core.userdetails.ReactiveUserDetailsService;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.web.server.context.ServerSecurityContextRepository;
 import org.springframework.stereotype.Service;
@@ -34,17 +36,21 @@ public class HaloSessionLoginService {
 
     /** Halo 把用户的角色名放在这个注解里，逗号分隔。 */
     private static final String ROLE_NAMES_ANNO = "rbac.authorization.halo.run/role-names";
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final ReactiveExtensionClient client;
     private final ServerSecurityContextRepository securityContextRepository;
     private final ObjectProvider<LoginHandlerEnhancer> loginHandlerEnhancer;
+    private final ObjectProvider<ReactiveUserDetailsService> userDetailsServices;
 
     public HaloSessionLoginService(ReactiveExtensionClient client,
         ServerSecurityContextRepository securityContextRepository,
-        ObjectProvider<LoginHandlerEnhancer> loginHandlerEnhancer) {
+        ObjectProvider<LoginHandlerEnhancer> loginHandlerEnhancer,
+        ObjectProvider<ReactiveUserDetailsService> userDetailsServices) {
         this.client = client;
         this.securityContextRepository = securityContextRepository;
         this.loginHandlerEnhancer = loginHandlerEnhancer;
+        this.userDetailsServices = userDetailsServices;
     }
 
     /**
@@ -58,13 +64,13 @@ public class HaloSessionLoginService {
         }
         return client.fetch(User.class, haloUsername)
             .filter(user -> user.getSpec() == null || !Boolean.TRUE.equals(user.getSpec().getDisabled()))
-            .flatMap(user -> {
-                Authentication authentication = buildAuthentication(user);
-                SecurityContextImpl context = new SecurityContextImpl(authentication);
-                return securityContextRepository.save(exchange, context)
-                    .then(enhance(exchange, authentication))
-                    .thenReturn(true);
-            })
+            .flatMap(user -> buildAuthentication(user)
+                .flatMap(authentication -> {
+                    SecurityContextImpl context = new SecurityContextImpl(authentication);
+                    return securityContextRepository.save(exchange, context)
+                        .then(enhance(exchange, authentication))
+                        .thenReturn(true);
+                }))
             .defaultIfEmpty(false);
     }
 
@@ -81,7 +87,28 @@ public class HaloSessionLoginService {
             });
     }
 
-    private Authentication buildAuthentication(User user) {
+    /**
+     * 构造认证对象。
+     *
+     * <p>优先用 Halo 自己的 {@link ReactiveUserDetailsService}：它给出的 authorities 与
+     * 密码登录完全一致（角色名 + RBAC 规则）。<b>不要自己拼</b>——用户上的
+     * {@code rbac.authorization.halo.run/role-names} 是 JSON 数组字符串（形如 ["super-role"]），
+     * 直接按逗号切成权限名会得到非法值，导致登录后所有需要权限的接口 403
+     * （表现为：登录成功但用户中心整体加载失败、页签消失）。</p>
+     */
+    private Mono<Authentication> buildAuthentication(User user) {
+        ReactiveUserDetailsService service = userDetailsServices.getIfAvailable();
+        if (service == null) {
+            log.warn("[oauth-register] 未找到 ReactiveUserDetailsService，回退到手工构造权限（可能缺少角色）");
+            return Mono.just(buildAuthenticationManually(user));
+        }
+        return service.findByUsername(user.getMetadata().getName())
+            .map(userDetails -> (Authentication) UsernamePasswordAuthenticationToken
+                .authenticated(userDetails, null, userDetails.getAuthorities()))
+            .switchIfEmpty(Mono.fromSupplier(() -> buildAuthenticationManually(user)));
+    }
+
+    private Authentication buildAuthenticationManually(User user) {
         UserDetails userDetails = org.springframework.security.core.userdetails.User
             .withUsername(user.getMetadata().getName())
             .password("!oauth-login-no-password!")
@@ -101,14 +128,28 @@ public class HaloSessionLoginService {
      */
     private List<GrantedAuthority> authoritiesOf(User user) {
         List<GrantedAuthority> authorities = new ArrayList<>();
-        var metadata = user.getMetadata();
-        var annotations = metadata == null ? null : metadata.getAnnotations();
+        var annotations = user.getMetadata() == null ? null : user.getMetadata().getAnnotations();
         String names = annotations == null ? null : annotations.get(ROLE_NAMES_ANNO);
         if (!StringUtils.hasText(names)) {
             return authorities;
         }
-        for (String name : names.split(",")) {
-            String trimmed = name.trim();
+        // 注解值是 JSON 数组字符串：["super-role","role-xxx"]，也兼容早期的逗号分隔写法
+        String value = names.trim();
+        if (value.startsWith("[")) {
+            try {
+                for (String name : MAPPER.readValue(value, String[].class)) {
+                    if (StringUtils.hasText(name)) {
+                        authorities.add(new SimpleGrantedAuthority(name.trim()));
+                    }
+                }
+                return authorities;
+            } catch (Exception e) {
+                log.warn("[oauth-register] 解析角色注解失败，回退按逗号切分: {}", e.getMessage());
+                value = value.substring(1, Math.max(1, value.length() - 1));
+            }
+        }
+        for (String name : value.split(",")) {
+            String trimmed = name.replace("\"", "").replace("[", "").replace("]", "").trim();
             if (!trimmed.isEmpty()) {
                 authorities.add(new SimpleGrantedAuthority(trimmed));
             }
