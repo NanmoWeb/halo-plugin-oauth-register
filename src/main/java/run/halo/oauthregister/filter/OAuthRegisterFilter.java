@@ -267,51 +267,22 @@ public class OAuthRegisterFilter implements AdditionalWebFilter {
     /**
      * 用户中心「绑定账号站」的回调。
      *
-     * <p>关键校验：一次性 token 只能换出「发起绑定时登录的那个 Halo 用户」，
-     * 且必须与<b>当前会话用户</b>一致——否则视为越权（例如把绑定请求的链接发给别人点）。</p>
+     * <p>这里<b>只做</b>「用 code 换身份 + 把身份暂存到服务端签发的一次性 token 上」，
+     * 真正的绑定放 {@link run.halo.oauthregister.endpoint.BindingEndpoint} 的
+     * {@code /oauth-bind/complete} 完成——因为插件的 WebFilter 读不到会话用户，
+     * 而端点里能读到，正好用来做「绑定的必须是当前登录用户」这道校验。</p>
      */
     private Mono<Void> handleBindVerified(ServerWebExchange exchange, AccountIdentity identity,
         String state) {
         String decoded = decodeStateNext(state);
         String token = decoded == null ? null : decoded.substring(BIND_STATE_PREFIX.length());
-        String bindTarget = pendingBindService.consume(token);
-        if (bindTarget == null) {
+        if (!pendingBindService.attachIdentity(token, identity)) {
             return redirectTo(exchange, "/uc/profile?bind=error&msg="
                 + URLEncoder.encode("绑定请求已过期，请重新发起绑定", StandardCharsets.UTF_8), false);
         }
-        return isBlogAuthenticated(exchange).flatMap(authenticated -> {
-            if (!authenticated) {
-                return redirectTo(exchange, "/login?authentication_required", false);
-            }
-            return currentUsername(exchange).flatMap(current -> {
-                if (!bindTarget.equals(current)) {
-                    log.warn("[oauth-register] 绑定越权拦截：会话用户 {}，绑定目标 {}", current,
-                        bindTarget);
-                    return redirectTo(exchange, "/uc/profile?bind=error&msg="
-                        + URLEncoder.encode("登录状态已变化，请重新发起绑定", StandardCharsets.UTF_8),
-                        false);
-                }
-                return bindingService.bind(bindTarget, identity)
-                    .flatMap(binding -> redirectTo(exchange, "/uc/profile?bind=success", false))
-                    .onErrorResume(ex -> redirectTo(exchange, "/uc/profile?bind=error&msg="
-                        + URLEncoder.encode(ex.getMessage() == null
-                            ? "绑定失败，请稍后重试" : ex.getMessage(), StandardCharsets.UTF_8),
-                        false));
-            });
-        });
-    }
-
-    /** 当前会话用户名（匿名返回空串）。 */
-    private Mono<String> currentUsername(ServerWebExchange exchange) {
-        return exchange.getSession()
-            .flatMap(session -> session.getAttribute(SPRING_SECURITY_CONTEXT_ATTR))
-            .mapNotNull(attr -> attr instanceof SecurityContext context ? context.getAuthentication() : null)
-            .filter(auth -> auth != null
-                && auth.isAuthenticated()
-                && !(auth instanceof AnonymousAuthenticationToken))
-            .map(auth -> auth.getName() == null ? "" : auth.getName())
-            .defaultIfEmpty("")
-            .onErrorReturn("");
+        log.info("[oauth-register] 账号站身份校验通过: {}，转交端点完成绑定", identity.username());
+        return redirectTo(exchange, "/oauth-bind/complete?token="
+            + URLEncoder.encode(token, StandardCharsets.UTF_8), false);
     }
 
     private boolean isLoginState(String state) {

@@ -67,6 +67,8 @@ public class BindingEndpoint {
             .GET(BASE + "/me", this::status)
             // 发起绑定（浏览器跳转）
             .GET("/oauth-bind", this::startBind)
+            // OAuth 回调后的落库（必须由端点完成：这里才拿得到会话用户）
+            .GET("/oauth-bind/complete", this::completeBind)
             // 解绑（浏览器跳转）
             .GET("/oauth-unbind", this::unbind)
             .build();
@@ -120,6 +122,35 @@ public class BindingEndpoint {
                     return redirect(url);
                 });
             })))
+            .switchIfEmpty(redirect("/login?authentication_required"));
+    }
+
+    /* ---------------- 回调落库 ---------------- */
+
+    /**
+     * 完成绑定：token 由服务端签发（发起绑定时记录目标用户），回调里只往上挂「账号站身份」。
+     * 这里再用当前会话用户与 token 里的目标用户比对，不一致即拒绝，避免把绑定写到别人账号上。
+     */
+    private Mono<ServerResponse> completeBind(ServerRequest request) {
+        String token = request.queryParam("token").orElse(null);
+        PendingBindService.Pending pending = pendingBindService.claim(token);
+        if (pending == null) {
+            return redirect("/uc/profile?bind=error&msg="
+                + encode("绑定请求已过期，请重新发起绑定"));
+        }
+        return currentUsername()
+            .flatMap(user -> {
+                if (!pending.haloUsername().equals(user)) {
+                    log.warn("[oauth-register] 绑定越权拦截：会话用户 {}，绑定目标 {}", user,
+                        pending.haloUsername());
+                    return redirect("/uc/profile?bind=error&msg="
+                        + encode("登录状态已变化，请重新发起绑定"));
+                }
+                return bindingService.bind(user, pending.identity())
+                    .flatMap(binding -> redirect("/uc/profile?bind=success"))
+                    .onErrorResume(ex -> redirect("/uc/profile?bind=error&msg="
+                        + encode(ex.getMessage() == null ? "绑定失败，请稍后重试" : ex.getMessage())));
+            })
             .switchIfEmpty(redirect("/login?authentication_required"));
     }
 

@@ -71,9 +71,14 @@
 | `GET /apis/oauth-register.api.halo.run/v1alpha1/binding/me` | 当前登录用户的绑定状态（服务端会话判定，未登录 401/302） |
 | `GET /oauth-bind` | 发起绑定：301/302 跳转账号站授权，state 里只放**一次性 token** |
 | `GET /oauth-unbind` | 解除**当前用户**的绑定（同时删 OAuthBinding 与 UserConnection） |
+| `GET /oauth-bind/complete?token=...` | OAuth 回调后的落库：token 由服务端签发，校验会话用户与 token 里的目标用户一致后才写入 |
 
 鉴权要点：接口不接受任何 userId/username 参数；OAuth 回调用一次性 token 反查「发起绑定时登录的那个用户」，
 再与当前会话比对，不一致直接拒绝；已绑定时页面不渲染绑定入口，接口层也会拒绝重复绑定。
+
+> 版本要求：UC 页签依赖 Halo 2.26+ 的 ESM UI 插件机制（`ui/ui-plugin.json`），因此 plugin.yaml 的
+> `requires` 提到 `>=2.26.0`；打包时必须把打包器产出的 `main.<hash>.js` + `assets/` + `ui-plugin.json`
+> 原样放进 jar 的 `ui/` 目录，否则 Halo 会把插件判成 `legacy`，用户中心根本不会加载它。
 
 > 实现提醒：这些接口写成 RouterFunction 端点而不是 AdditionalWebFilter —— 插件的 WebFilter
 > 跑在 Halo 安全链之外，`ReactiveSecurityContextHolder` 是空的；端点内才能拿到当前用户

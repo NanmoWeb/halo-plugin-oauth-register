@@ -35,11 +35,18 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 21
 }
 
+// Halo 2.26+ 只加载 ESM 形式的 UI 插件：打包器（@halo-dev/ui-plugin-bundler-kit）
+// 会产出 main.<hash>.js + assets/*.css + ui-plugin.json，原样复制到 jar 的 ui/ 目录即可。
 tasks.register('processUiResources', Copy) {
     from project(':ui').layout.buildDirectory.dir('dist')
-    into layout.buildDirectory.dir('resources/main/console')
+    into layout.buildDirectory.dir('resources/main/ui')
     dependsOn project(':ui').tasks.named('assemble')
     shouldRunAfter tasks.named('processResources')
+    doFirst {
+        // 清掉上一次构建残留（含旧版 console/ 布局），避免把过期产物打进 jar
+        delete layout.buildDirectory.dir('resources/main/ui')
+        delete layout.buildDirectory.dir('resources/main/console')
+    }
 }
 
 tasks.named('classes') {
