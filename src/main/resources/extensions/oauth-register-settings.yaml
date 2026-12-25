@@ -140,3 +140,24 @@ spec:
           value: "已通过 OAuth 身份验证，请完成注册"
           rows: 2
           help: 验证通过跳回注册页时追加的 verified=1 提示，主题可自行展示
+        - $formkit: checkbox
+          name: enableLogin
+          id: enableLogin
+          key: enableLogin
+          label: 开放 OAuth 登录入口
+          value: true
+          help: 开启后可通过登录入口用已绑定的 OAuth 账号直接登录本站（未绑定的账号提示尚未注册，不自动建号）
+        - $formkit: text
+          name: loginPath
+          id: loginPath
+          key: loginPath
+          label: 登录入口路径
+          value: /oauth-login
+          help: 默认 /oauth-login，可放到主题登录页按钮的链接里
+        - $formkit: text
+          name: loginSuccessPath
+          id: loginSuccessPath
+          key: loginSuccessPath
+          label: 登录成功后落地路径
+          value: /uc
+          help: 仅允许站内相对路径（如 /uc、/）；默认 /uc
