@@ -76,8 +76,10 @@
    # 产物：build/libs/halo-plugin-oauth-register-1.1.0.jar
    ```
 
-2. 在 Halo 控制台「插件 → 安装」上传该 jar（或放入 `~/.halo2/plugins/` 后重启 Halo）。若从旧文件名升级，
-   请先移除 plugins 目录里的旧 jar，避免同一插件 ID 重复加载。
+2. 在 Halo 控制台「插件 → 安装」上传该 jar（或放入 `~/.halo2/plugins/` 后重启 Halo）。
+   **手动替换 jar 升级时请保持服务器上原有文件名不变**（直接覆盖原文件）：Halo 会在 Plugin CRD 的
+   `plugin.halo.run/plugin-path` 注解里记录文件名，改名而不更新该记录会导致启动时报
+   `Cannot find plugin file ... InvalidPluginPath` 并跳过加载。
 
 3. 启用插件，进入 **后台 → 插件 → OAuth 注册门禁（oauth-register）→ 设置** 填写配置（见下节）。
 
@@ -173,7 +175,7 @@
 - UC 页签依赖 Halo **2.26+** 的 ESM UI 插件机制：jar 内必须带 `ui/main.<hash>.js` + `ui/assets/*` + `ui/ui-plugin.json`
   （由 `@halo-dev/ui-plugin-bundler-kit` 产出，见根目录 `build.gradle` 的 `processUiResources`），否则 Halo 会判成 `legacy`，UC 不加载。
 - 前端 `spec.requires`（plugin.yaml）需保持 `>=2.26.0`：bundler-kit 按它自动决定输出 ESM 还是 IIFE。
-- 升级线上 jar 时先删除 plugins 目录下旧文件名的 jar（如旧的 `oauth-register-1.0.0.jar`），再重启，避免重复加载。
+- 手动替换线上 jar 时保留原文件名覆盖（见安装一节），不要在 plugins 目录同时放两份 jar。
 
 ## 构建与目录
 
