@@ -64,6 +64,22 @@
 
 ---
 
+
+## OAuth 服务端接入（支持任意标准 OAuth 2.0 / OIDC 服务端）
+
+插件默认对接 NM Account，也可以在「后台 → 插件 → OAuth 注册门禁 → 设置」里改成任意标准服务端（Keycloak、Authentik、Logto、通用 OIDC 提供方等）：
+
+| 配置项 | 说明 |
+|---|---|
+| OAuth 服务端地址 `authServerUrl` | Issuer / Base URL，例如 `https://keycloak.example.com/realms/myrealm` |
+| 授权/令牌/用户信息端点 `authorizeUrl` / `tokenUrl` / `userinfoUrl` | 留空时用 `{服务端地址}/oauth/{authorize,token,userinfo}`；可填完整 URL 或相对路径 |
+| OIDC 自动发现 `autoDiscovery` | 开启后，未显式填写的端点从 `{服务端地址}/.well-known/openid-configuration` 自动获取（缓存 10 分钟） |
+| 授权范围 `scope` | 默认 `read`（NM Account 用）；标准 OIDC 常填 `openid profile` 或 `openid profile email` |
+| 令牌认证方式 `tokenAuthMethod` | `client_secret_post`（默认）或 `client_secret_basic`（HTTP Basic，部分服务端强制要求） |
+| 字段映射 `userIdField` / `usernameField` / `realNameField` | 逗号分隔按顺序回退，支持 `a.b` 点路径；默认 `id,sub`、`username,preferred_username,login,email`、`real_name,name,nickname`。`userId` 兼容字符串 `sub` |
+
+注意：如果切到非 NM Account 的服务端，`scope` 未包含 `openid` 或对方 userinfo 只有 `sub` 时，请确认字段链里包含 `sub` / `preferred_username`（默认值已兼容）。
+
 ## 用户中心绑定接口
 
 | 路径 | 说明 |

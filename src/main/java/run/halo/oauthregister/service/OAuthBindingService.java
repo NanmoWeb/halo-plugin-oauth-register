@@ -60,13 +60,13 @@ public class OAuthBindingService {
     }
 
     /** 按账号站（OAuth）用户 ID 查询绑定记录，用于唯一性校验。 */
-    public Mono<OAuthBinding> findByOauthUserId(Long oauthUserId) {
-        if (oauthUserId == null) {
+    public Mono<OAuthBinding> findByOauthUserId(String oauthUserId) {
+        if (oauthUserId == null || oauthUserId.isBlank()) {
             return Mono.empty();
         }
         // 同样不依赖索引
         return scanAll(binding -> binding.getSpec() != null
-            && String.valueOf(oauthUserId).equals(String.valueOf(binding.getSpec().getOauthUserId())));
+            && oauthUserId.equals(binding.getSpec().getOauthUserId()));
     }
 
     /**

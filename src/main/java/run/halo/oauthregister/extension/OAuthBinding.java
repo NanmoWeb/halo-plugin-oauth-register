@@ -36,7 +36,7 @@ public class OAuthBinding extends AbstractExtension {
         private String haloUsername;
 
         @Schema(description = "OAuth 账户（NM Account）用户 ID")
-        private Long oauthUserId;
+        private String oauthUserId;
 
         /**
          * 对照关系的主键：账号站（NM Account）的登录用户名。

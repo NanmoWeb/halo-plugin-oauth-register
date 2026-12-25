@@ -52,7 +52,7 @@ public class OAuthTicketService {
         tickets.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(now));
     }
 
-    public record AccountIdentity(Long userId, String username, String realName) {
+    public record AccountIdentity(String userId, String username, String realName) {
     }
 
     private record Ticket(AccountIdentity identity, Instant expiresAt) {
